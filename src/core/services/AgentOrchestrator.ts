@@ -1,5 +1,5 @@
 import type { LLMEnginePort, OrchestratorObserver } from '../ports/interfaces';
-import type { ThoughtNode, ThoughtEdge, AgentRole, SLMStreamChunk } from '../domain/types';
+import type { ThoughtNode, ThoughtEdge, AgentRole, EdgeRelation, SLMStreamChunk } from '../domain/types';
 import { GraphLayoutEngine } from './GraphLayoutEngine';
 
 export class AgentOrchestrator {
@@ -16,10 +16,16 @@ export class AgentOrchestrator {
     this.isCancelled = true;
   }
 
+  private static countTokens(text: string): number {
+    const trimmed = text.trim();
+    if (!trimmed) return 0;
+    return trimmed.split(/\s+/).length;
+  }
+
   public async runGoal(goal: string): Promise<void> {
     this.isCancelled = false;
     const startTime = performance.now();
-    let totalTokens = 0;
+    const nodeTokenCounts = new Map<string, { thought: number; output: number }>();
 
     const nodes: ThoughtNode[] = [];
     const edges: ThoughtEdge[] = [];
@@ -44,11 +50,10 @@ export class AgentOrchestrator {
       return updatedNode;
     };
 
-    const addEdge = (id: string, sourceId: string, targetId: string, relation: any): void => {
+    const addEdge = (id: string, sourceId: string, targetId: string, relation: EdgeRelation): void => {
       const edge: ThoughtEdge = { id, sourceId, targetId, relation, animated: true };
       edges.push(edge);
       this.observer.onEdgeAdded(edge);
-      // Re-layout when edges change
       const recomputed = GraphLayoutEngine.layout(nodes, edges);
       for (const updated of recomputed) {
         this.observer.onNodeUpdated(updated.id, { x: updated.x, y: updated.y });
@@ -56,11 +61,10 @@ export class AgentOrchestrator {
     };
 
     // 1. Root: Planner Agent
-    const rootNode = createNode('node-1', 'Architect Agent', 'planner', 'Task Decomposition & DAG Plan');
     if (this.isCancelled) return;
-
-    await this.executeNode(rootNode, goal);
-    totalTokens += 85;
+    const rootNode = createNode('node-1', 'Architect Agent', 'planner', 'Task Decomposition & DAG Plan');
+    await this.executeNode(rootNode, goal, nodeTokenCounts);
+    if (this.isCancelled) return;
 
     // 2. Parallel Exploration: Researcher & Coder
     const researchNode = createNode('node-2', 'Knowledge Scout', 'researcher', 'State of the Art & Benchmarks');
@@ -69,29 +73,31 @@ export class AgentOrchestrator {
     const coderNode = createNode('node-3', 'Synthesis Coder', 'coder', 'Zero-Cost Abstractions & Core Logic');
     addEdge('edge-1-3', rootNode.id, coderNode.id, 'causes');
 
-    if (this.isCancelled) return;
     await Promise.all([
-      this.executeNode(researchNode, `Analyze performance targets for: ${goal}`),
-      this.executeNode(coderNode, `Build concrete implementation for: ${goal}`)
+      this.executeNode(researchNode, `Analyze performance targets for: ${goal}`, nodeTokenCounts),
+      this.executeNode(coderNode, `Build concrete implementation for: ${goal}`, nodeTokenCounts)
     ]);
-    totalTokens += 190;
+    if (this.isCancelled) return;
 
     // 3. Evaluation: Critic Agent
     const criticNode = createNode('node-4', 'Invariant Auditor', 'critic', 'Formal Verification & Reflection');
     addEdge('edge-2-4', researchNode.id, criticNode.id, 'depends_on');
     addEdge('edge-3-4', coderNode.id, criticNode.id, 'evaluates');
 
+    await this.executeNode(criticNode, `Evaluate correctness and memory safety for: ${goal}`, nodeTokenCounts);
     if (this.isCancelled) return;
-    await this.executeNode(criticNode, `Evaluate correctness and memory safety for: ${goal}`);
-    totalTokens += 110;
 
     // 4. Synthesis: Master Synthesizer Agent
     const synthNode = createNode('node-5', 'Chief Synthesizer', 'synthesizer', 'Final Artifact & Consensus Assembly');
     addEdge('edge-4-5', criticNode.id, synthNode.id, 'refines');
 
+    await this.executeNode(synthNode, `Deliver final production artifact for: ${goal}`, nodeTokenCounts);
     if (this.isCancelled) return;
-    await this.executeNode(synthNode, `Deliver final production artifact for: ${goal}`);
-    totalTokens += 140;
+
+    let totalTokens = 0;
+    for (const counts of nodeTokenCounts.values()) {
+      totalTokens += counts.thought + counts.output;
+    }
 
     const totalDurationMs = performance.now() - startTime;
     this.observer.onExecutionCompleted({
@@ -100,8 +106,14 @@ export class AgentOrchestrator {
     });
   }
 
-  private async executeNode(node: ThoughtNode, prompt: string): Promise<void> {
+  private async executeNode(
+    node: ThoughtNode,
+    prompt: string,
+    nodeTokenCounts: Map<string, { thought: number; output: number }>
+  ): Promise<void> {
     const nodeStartTime = performance.now();
+    const counts = { thought: 0, output: 0 };
+    nodeTokenCounts.set(node.id, counts);
 
     await this.llmEngine.generateStream(
       node.id,
@@ -112,13 +124,16 @@ export class AgentOrchestrator {
         if (this.isCancelled) return;
 
         if (chunk.type === 'thought') {
+          counts.thought = Math.max(counts.thought, AgentOrchestrator.countTokens(chunk.content));
           this.observer.onNodeUpdated(node.id, { thought: chunk.content, status: 'thinking' });
         } else if (chunk.type === 'token') {
+          counts.output = Math.max(counts.output, AgentOrchestrator.countTokens(chunk.content));
           this.observer.onNodeUpdated(node.id, { output: chunk.content, status: 'executing' });
         } else if (chunk.type === 'tool_call' && chunk.toolCall) {
-          const currentTools = node.toolCalls || [];
+          const updatedTools = [...(node.toolCalls ?? []), chunk.toolCall];
+          node.toolCalls = updatedTools;
           this.observer.onNodeUpdated(node.id, {
-            toolCalls: [...currentTools, chunk.toolCall],
+            toolCalls: updatedTools,
             status: 'executing'
           });
         } else if (chunk.type === 'status_change' && chunk.status) {
@@ -127,7 +142,7 @@ export class AgentOrchestrator {
           const executionTimeMs = performance.now() - nodeStartTime;
           this.observer.onNodeUpdated(node.id, {
             status: 'completed',
-            confidence: chunk.confidence || 0.95,
+            confidence: chunk.confidence ?? 0.95,
             executionTimeMs: Math.round(executionTimeMs)
           });
         }

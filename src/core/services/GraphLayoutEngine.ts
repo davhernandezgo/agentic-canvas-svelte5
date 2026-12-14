@@ -7,12 +7,13 @@ export class GraphLayoutEngine {
   private static readonly INITIAL_Y = 120;
 
   /**
-   * Automatically computes hierarchical coordinates for DAG nodes
+   * Automatically computes hierarchical coordinates for DAG nodes.
+   * Uses longest-path layering bounded by `nodes.length - 1` so cyclic
+   * refinement edges never trigger infinite traversal.
    */
   public static layout(nodes: ThoughtNode[], edges: ThoughtEdge[]): ThoughtNode[] {
     if (nodes.length === 0) return [];
 
-    // Map inbound and outbound edges
     const incoming = new Map<string, string[]>();
     const outgoing = new Map<string, string[]>();
 
@@ -22,19 +23,18 @@ export class GraphLayoutEngine {
     }
 
     for (const edge of edges) {
-      if (outgoing.has(edge.sourceId)) {
+      if (edge.sourceId === edge.targetId) continue;
+      if (outgoing.has(edge.sourceId) && incoming.has(edge.targetId)) {
         outgoing.get(edge.sourceId)!.push(edge.targetId);
-      }
-      if (incoming.has(edge.targetId)) {
         incoming.get(edge.targetId)!.push(edge.sourceId);
       }
     }
 
-    // Assign layers (depth) via BFS
     const layers = new Map<string, number>();
     const queue: { id: string; depth: number }[] = [];
+    const maxLayer = Math.max(0, nodes.length - 1);
 
-    // Root nodes (in-degree == 0)
+    // Seed root nodes (in-degree == 0)
     for (const node of nodes) {
       if ((incoming.get(node.id) || []).length === 0) {
         layers.set(node.id, 0);
@@ -42,25 +42,35 @@ export class GraphLayoutEngine {
       }
     }
 
-    // If cyclic or no roots, seed first node
-    if (queue.length === 0 && nodes.length > 0) {
+    // If cyclic or no roots, seed first node so disconnected/cyclic components still lay out
+    if (queue.length === 0) {
       layers.set(nodes[0].id, 0);
       queue.push({ id: nodes[0].id, depth: 0 });
     }
 
     while (queue.length > 0) {
       const { id, depth } = queue.shift()!;
+      if (depth >= maxLayer) continue;
+
       const children = outgoing.get(id) || [];
       for (const childId of children) {
+        const nextDepth = depth + 1;
         const currentDepth = layers.get(childId) ?? -1;
-        if (depth + 1 > currentDepth) {
-          layers.set(childId, depth + 1);
-          queue.push({ id: childId, depth: depth + 1 });
+        if (nextDepth > currentDepth && nextDepth <= maxLayer) {
+          layers.set(childId, nextDepth);
+          queue.push({ id: childId, depth: nextDepth });
         }
       }
     }
 
-    // Group nodes by layer
+    // Handle any isolated cyclic subgraphs that were unreachable from roots
+    for (const node of nodes) {
+      if (!layers.has(node.id)) {
+        layers.set(node.id, 0);
+      }
+    }
+
+    // Group nodes by layer in deterministic ascending layer order
     const layerBuckets = new Map<number, ThoughtNode[]>();
     for (const node of nodes) {
       const layer = layers.get(node.id) ?? 0;
@@ -70,9 +80,10 @@ export class GraphLayoutEngine {
       layerBuckets.get(layer)!.push(node);
     }
 
-    // Compute x, y coordinates
+    const sortedLayers = Array.from(layerBuckets.keys()).sort((a, b) => a - b);
     const updatedNodes: ThoughtNode[] = [];
-    for (const [layerIndex, layerNodes] of layerBuckets.entries()) {
+    for (const layerIndex of sortedLayers) {
+      const layerNodes = layerBuckets.get(layerIndex)!;
       const x = this.INITIAL_X + layerIndex * this.LAYER_X_SPACING;
       const totalHeight = (layerNodes.length - 1) * this.NODE_Y_SPACING;
       const startY = Math.max(80, this.INITIAL_Y + 180 - totalHeight / 2);

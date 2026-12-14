@@ -4,7 +4,7 @@
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.6+-3178C6?style=for-the-badge&logo=typescript&logoColor=white)](https://www.typescriptlang.org)
 [![Vite](https://img.shields.io/badge/Vite-5.4+-646CFF?style=for-the-badge&logo=vite&logoColor=white)](https://vitejs.dev)
 [![Vitest](https://img.shields.io/badge/Vitest-Passing-729B1B?style=for-the-badge&logo=vitest&logoColor=white)](https://vitest.dev)
-[![CI Status](https://img.shields.io/badge/CI-Passing-2ea44f?style=for-the-badge&logo=githubactions&logoColor=white)](https://github.com/davhernandezgo/agentic-canvas-svelte5/actions)
+[![CI](https://github.com/davhernandezgo/agentic-canvas-svelte5/actions/workflows/ci.yml/badge.svg)](https://github.com/davhernandezgo/agentic-canvas-svelte5/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=for-the-badge)](https://opensource.org/licenses/MIT)
 
 > A high-performance reactive reasoning DAG canvas powered by **fine-grained Svelte 5 Runes** and an **in-browser local Small Language Model (SLM)** orchestration pipeline.

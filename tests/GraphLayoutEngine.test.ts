@@ -85,4 +85,63 @@ describe('GraphLayoutEngine', () => {
     expect(n1.x).toBeLessThan(n2.x);
     expect(n2.x).toBeLessThan(n3.x);
   });
+
+  it('terminates safely on cyclic edges and self-loops without infinite recursion', () => {
+    const makeNode = (id: string): ThoughtNode => ({
+      id,
+      agentId: `agent-${id}`,
+      agentName: id,
+      role: 'critic',
+      label: id,
+      status: 'idle',
+      thought: '',
+      confidence: 0.8,
+      x: 0,
+      y: 0
+    });
+
+    const nodes = [makeNode('a'), makeNode('b'), makeNode('c')];
+    const cyclicEdges: ThoughtEdge[] = [
+      { id: 'e1', sourceId: 'a', targetId: 'b', relation: 'causes' },
+      { id: 'e2', sourceId: 'b', targetId: 'c', relation: 'evaluates' },
+      { id: 'e3', sourceId: 'c', targetId: 'a', relation: 'refines' },
+      { id: 'e4', sourceId: 'b', targetId: 'b', relation: 'refines' }
+    ];
+
+    const layout = GraphLayoutEngine.layout(nodes, cyclicEdges);
+    expect(layout).toHaveLength(3);
+    for (const node of layout) {
+      expect(Number.isFinite(node.x)).toBe(true);
+      expect(Number.isFinite(node.y)).toBe(true);
+    }
+  });
+
+  it('places diamond join nodes at longest-path depth', () => {
+    const makeNode = (id: string): ThoughtNode => ({
+      id,
+      agentId: `agent-${id}`,
+      agentName: id,
+      role: 'planner',
+      label: id,
+      status: 'idle',
+      thought: '',
+      confidence: 0.9,
+      x: 0,
+      y: 0
+    });
+
+    const nodes = [makeNode('root'), makeNode('fast'), makeNode('deep1'), makeNode('deep2'), makeNode('join')];
+    const edges: ThoughtEdge[] = [
+      { id: 'e1', sourceId: 'root', targetId: 'fast', relation: 'causes' },
+      { id: 'e2', sourceId: 'fast', targetId: 'join', relation: 'depends_on' },
+      { id: 'e3', sourceId: 'root', targetId: 'deep1', relation: 'causes' },
+      { id: 'e4', sourceId: 'deep1', targetId: 'deep2', relation: 'causes' },
+      { id: 'e5', sourceId: 'deep2', targetId: 'join', relation: 'depends_on' }
+    ];
+
+    const layout = GraphLayoutEngine.layout(nodes, edges);
+    const deep2 = layout.find((n) => n.id === 'deep2')!;
+    const join = layout.find((n) => n.id === 'join')!;
+    expect(join.x).toBeGreaterThan(deep2.x);
+  });
 });
