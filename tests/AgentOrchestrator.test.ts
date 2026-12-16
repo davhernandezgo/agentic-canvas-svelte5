@@ -54,4 +54,59 @@ describe('AgentOrchestrator', () => {
     // Should stop before expanding full 5-node graph
     expect(nodes.length).toBeLessThan(5);
   });
+
+  it('accumulates multiple tool calls per node without overwriting previous calls', async () => {
+    const nodes: ThoughtNode[] = [];
+    let reportedTokens = 0;
+
+    const multiToolEngine = {
+      isReady: () => true,
+      getEngineName: () => 'MockMultiToolSLM',
+      generateStream: async (
+        nodeId: string,
+        _role: unknown,
+        _prompt: string,
+        _ctx: Record<string, unknown>,
+        onChunk: (chunk: any) => void
+      ) => {
+        onChunk({ type: 'thought', nodeId, content: 'Inspecting state graph' });
+        onChunk({
+          type: 'tool_call',
+          nodeId,
+          content: 'Tool 1',
+          toolCall: { toolName: 'ast_scanner', parameters: { file: 'a.ts' }, durationMs: 12 }
+        });
+        onChunk({
+          type: 'tool_call',
+          nodeId,
+          content: 'Tool 2',
+          toolCall: { toolName: 'invariant_checker', parameters: { strict: true }, durationMs: 18 }
+        });
+        onChunk({ type: 'token', nodeId, content: 'Verified output summary' });
+        onChunk({ type: 'complete', nodeId, content: 'Verified output summary', confidence: 0.97 });
+        return { thought: 'Inspecting state graph', output: 'Verified output summary', confidence: 0.97 };
+      }
+    };
+
+    const orchestrator = new AgentOrchestrator(multiToolEngine as any, {
+      onNodeAdded: (node) => nodes.push(node),
+      onNodeUpdated: (nodeId, partial) => {
+        const idx = nodes.findIndex((n) => n.id === nodeId);
+        if (idx !== -1) {
+          nodes[idx] = { ...nodes[idx], ...partial };
+        }
+      },
+      onEdgeAdded: () => {},
+      onExecutionCompleted: (metrics) => {
+        reportedTokens = metrics.tokenCount;
+      }
+    });
+
+    await orchestrator.runGoal('Verify multi-tool persistence');
+
+    expect(nodes[0].toolCalls).toHaveLength(2);
+    expect(nodes[0].toolCalls?.map((t) => t.toolName)).toEqual(['ast_scanner', 'invariant_checker']);
+    // 5 nodes * (3 thought words + 3 output words) = 30 exact streamed tokens
+    expect(reportedTokens).toBe(30);
+  });
 });

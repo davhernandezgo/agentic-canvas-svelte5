@@ -2,15 +2,13 @@
   import type { ThoughtNode } from '../../core/domain/types';
 
   // Svelte 5 $props rune
-  let {
-    node,
-    isSelected = false,
-    onSelect
-  } = $props<{
+  interface Props {
     node: ThoughtNode;
     isSelected?: boolean;
     onSelect: (id: string) => void;
-  }>();
+  }
+
+  let { node, isSelected = false, onSelect }: Props = $props();
 
   function getRoleBadge(role: string) {
     switch (role) {
