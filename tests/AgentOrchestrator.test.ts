@@ -109,4 +109,48 @@ describe('AgentOrchestrator', () => {
     // 5 nodes * (3 thought words + 3 output words) = 30 exact streamed tokens
     expect(reportedTokens).toBe(30);
   });
+
+  it('propagates AbortSignal on stop() and marks node failed when LLM engine rejects', async () => {
+    const nodes: ThoughtNode[] = [];
+    let receivedSignal: AbortSignal | undefined;
+
+    const abortAwareEngine = {
+      isReady: () => true,
+      getEngineName: () => 'AbortAwareSLM',
+      generateStream: vi.fn(
+        async (
+          _nodeId: string,
+          _role: unknown,
+          _prompt: string,
+          _ctx: Record<string, unknown>,
+          _onChunk: (chunk: any) => void,
+          signal?: AbortSignal
+        ) => {
+          receivedSignal = signal;
+          throw new Error('WebGPU device lost');
+        }
+      )
+    };
+
+    const orchestrator = new AgentOrchestrator(abortAwareEngine as any, {
+      onNodeAdded: (node) => nodes.push(node),
+      onNodeUpdated: (nodeId, partial) => {
+        const idx = nodes.findIndex((n) => n.id === nodeId);
+        if (idx !== -1) {
+          nodes[idx] = { ...nodes[idx], ...partial };
+        }
+      },
+      onEdgeAdded: () => {},
+      onExecutionCompleted: () => {}
+    });
+
+    await expect(orchestrator.runGoal('Trigger GPU failure')).rejects.toThrow('WebGPU device lost');
+    expect(receivedSignal).toBeDefined();
+    expect(receivedSignal?.aborted).toBe(false);
+    expect(nodes[0].status).toBe('failed');
+    expect(nodes[0].output).toContain('WebGPU device lost');
+
+    orchestrator.stop();
+    expect(receivedSignal?.aborted).toBe(true);
+  });
 });

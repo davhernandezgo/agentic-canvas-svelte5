@@ -9,7 +9,8 @@ export interface LLMEnginePort {
     role: AgentRole,
     prompt: string,
     context: Record<string, unknown>,
-    onChunk: (chunk: SLMStreamChunk) => void
+    onChunk: (chunk: SLMStreamChunk) => void,
+    signal?: AbortSignal
   ): Promise<{ thought: string; output: string; confidence: number }>;
 
   isReady(): boolean;
