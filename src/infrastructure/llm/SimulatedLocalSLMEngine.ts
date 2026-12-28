@@ -16,14 +16,34 @@ export class SimulatedLocalSLMEngine implements LLMEnginePort {
     return 'In-Browser Local SLM (SmolLM-360M / WebGPU)';
   }
 
+  private async sleepWithSignal(ms: number, signal?: AbortSignal): Promise<boolean> {
+    if (ms <= 0) return !signal?.aborted;
+    if (signal?.aborted) return false;
+    return await new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => {
+        signal?.removeEventListener('abort', onAbort);
+        resolve(true);
+      }, ms);
+      const onAbort = () => {
+        clearTimeout(timer);
+        resolve(false);
+      };
+      signal?.addEventListener('abort', onAbort, { once: true });
+    });
+  }
+
   public async generateStream(
     nodeId: string,
     role: AgentRole,
     prompt: string,
     _context: Record<string, unknown>,
-    onChunk: (chunk: SLMStreamChunk) => void
+    onChunk: (chunk: SLMStreamChunk) => void,
+    signal?: AbortSignal
   ): Promise<{ thought: string; output: string; confidence: number }> {
     const template = this.getReasoningTemplate(role, prompt);
+    if (signal?.aborted) {
+      return { thought: '', output: '', confidence: 0 };
+    }
 
     // 1. Stream Thought
     onChunk({
@@ -36,19 +56,25 @@ export class SimulatedLocalSLMEngine implements LLMEnginePort {
     const thoughtTokens = template.thought.split(' ');
     let currentThought = '';
     for (const token of thoughtTokens) {
+      if (signal?.aborted) {
+        return { thought: currentThought, output: '', confidence: 0 };
+      }
       currentThought += (currentThought ? ' ' : '') + token;
       onChunk({
         type: 'thought',
         nodeId,
         content: currentThought
       });
-      if (this.tokenDelayMs > 0) {
-        await new Promise((resolve) => setTimeout(resolve, this.tokenDelayMs));
+      if (!(await this.sleepWithSignal(this.tokenDelayMs, signal))) {
+        return { thought: currentThought, output: '', confidence: 0 };
       }
     }
 
     // 2. Stream Tool Call if present
     if (template.toolCall) {
+      if (signal?.aborted) {
+        return { thought: currentThought, output: '', confidence: 0 };
+      }
       onChunk({
         type: 'status_change',
         nodeId,
@@ -61,8 +87,8 @@ export class SimulatedLocalSLMEngine implements LLMEnginePort {
         content: `Executing ${template.toolCall.toolName}`,
         toolCall: template.toolCall
       });
-      if (this.tokenDelayMs > 0) {
-        await new Promise((resolve) => setTimeout(resolve, this.tokenDelayMs * 3));
+      if (!(await this.sleepWithSignal(this.tokenDelayMs * 3, signal))) {
+        return { thought: currentThought, output: '', confidence: 0 };
       }
     }
 
@@ -70,14 +96,17 @@ export class SimulatedLocalSLMEngine implements LLMEnginePort {
     const outputTokens = template.output.split(' ');
     let currentOutput = '';
     for (const token of outputTokens) {
+      if (signal?.aborted) {
+        return { thought: currentThought, output: currentOutput, confidence: 0 };
+      }
       currentOutput += (currentOutput ? ' ' : '') + token;
       onChunk({
         type: 'token',
         nodeId,
         content: currentOutput
       });
-      if (this.tokenDelayMs > 0) {
-        await new Promise((resolve) => setTimeout(resolve, this.tokenDelayMs));
+      if (!(await this.sleepWithSignal(this.tokenDelayMs, signal))) {
+        return { thought: currentThought, output: currentOutput, confidence: 0 };
       }
     }
 
