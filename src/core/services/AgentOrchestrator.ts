@@ -7,6 +7,7 @@ export class AgentOrchestrator {
   private observer: OrchestratorObserver;
   private isCancelled: boolean = false;
   private abortController: AbortController | null = null;
+  private activeRunId: number = 0;
 
   constructor(llmEngine: LLMEnginePort, observer: OrchestratorObserver) {
     this.llmEngine = llmEngine;
@@ -18,6 +19,10 @@ export class AgentOrchestrator {
     this.abortController?.abort();
   }
 
+  private isRunCancelled(runId: number, signal: AbortSignal): boolean {
+    return this.isCancelled || signal.aborted || this.activeRunId !== runId;
+  }
+
   private static countTokens(text: string): number {
     const trimmed = text.trim();
     if (!trimmed) return 0;
@@ -25,9 +30,18 @@ export class AgentOrchestrator {
   }
 
   public async runGoal(goal: string): Promise<void> {
+    const normalizedGoal = goal.trim();
+    if (!normalizedGoal) {
+      throw new Error('Goal prompt cannot be empty');
+    }
+
+    // Cancel any previous in-flight run before starting a new orchestration DAG.
+    this.abortController?.abort();
+    const runId = ++this.activeRunId;
     this.isCancelled = false;
-    this.abortController = new AbortController();
-    const signal = this.abortController.signal;
+    const controller = new AbortController();
+    this.abortController = controller;
+    const signal = controller.signal;
     const startTime = performance.now();
     const nodeTokenCounts = new Map<string, { thought: number; output: number }>();
 
@@ -65,10 +79,10 @@ export class AgentOrchestrator {
     };
 
     // 1. Root: Planner Agent
-    if (this.isCancelled) return;
+    if (this.isRunCancelled(runId, signal)) return;
     const rootNode = createNode('node-1', 'Architect Agent', 'planner', 'Task Decomposition & DAG Plan');
-    await this.executeNode(rootNode, goal, nodeTokenCounts, signal);
-    if (this.isCancelled) return;
+    await this.executeNode(rootNode, normalizedGoal, nodeTokenCounts, runId, signal);
+    if (this.isRunCancelled(runId, signal)) return;
 
     // 2. Parallel Exploration: Researcher & Coder
     const researchNode = createNode('node-2', 'Knowledge Scout', 'researcher', 'State of the Art & Benchmarks');
@@ -78,25 +92,25 @@ export class AgentOrchestrator {
     addEdge('edge-1-3', rootNode.id, coderNode.id, 'causes');
 
     await Promise.all([
-      this.executeNode(researchNode, `Analyze performance targets for: ${goal}`, nodeTokenCounts, signal),
-      this.executeNode(coderNode, `Build concrete implementation for: ${goal}`, nodeTokenCounts, signal)
+      this.executeNode(researchNode, `Analyze performance targets for: ${normalizedGoal}`, nodeTokenCounts, runId, signal),
+      this.executeNode(coderNode, `Build concrete implementation for: ${normalizedGoal}`, nodeTokenCounts, runId, signal)
     ]);
-    if (this.isCancelled) return;
+    if (this.isRunCancelled(runId, signal)) return;
 
     // 3. Evaluation: Critic Agent
     const criticNode = createNode('node-4', 'Invariant Auditor', 'critic', 'Formal Verification & Reflection');
     addEdge('edge-2-4', researchNode.id, criticNode.id, 'depends_on');
     addEdge('edge-3-4', coderNode.id, criticNode.id, 'evaluates');
 
-    await this.executeNode(criticNode, `Evaluate correctness and memory safety for: ${goal}`, nodeTokenCounts, signal);
-    if (this.isCancelled) return;
+    await this.executeNode(criticNode, `Evaluate correctness and memory safety for: ${normalizedGoal}`, nodeTokenCounts, runId, signal);
+    if (this.isRunCancelled(runId, signal)) return;
 
     // 4. Synthesis: Master Synthesizer Agent
     const synthNode = createNode('node-5', 'Chief Synthesizer', 'synthesizer', 'Final Artifact & Consensus Assembly');
     addEdge('edge-4-5', criticNode.id, synthNode.id, 'refines');
 
-    await this.executeNode(synthNode, `Deliver final production artifact for: ${goal}`, nodeTokenCounts, signal);
-    if (this.isCancelled) return;
+    await this.executeNode(synthNode, `Deliver final production artifact for: ${normalizedGoal}`, nodeTokenCounts, runId, signal);
+    if (this.isRunCancelled(runId, signal)) return;
 
     let totalTokens = 0;
     for (const counts of nodeTokenCounts.values()) {
@@ -114,6 +128,7 @@ export class AgentOrchestrator {
     node: ThoughtNode,
     prompt: string,
     nodeTokenCounts: Map<string, { thought: number; output: number }>,
+    runId: number,
     signal: AbortSignal
   ): Promise<void> {
     const nodeStartTime = performance.now();
@@ -127,7 +142,7 @@ export class AgentOrchestrator {
         prompt,
         {},
         (chunk: SLMStreamChunk) => {
-          if (this.isCancelled || signal.aborted) return;
+          if (this.isRunCancelled(runId, signal)) return;
 
           if (chunk.type === 'thought') {
             counts.thought = Math.max(counts.thought, AgentOrchestrator.countTokens(chunk.content));
@@ -156,7 +171,7 @@ export class AgentOrchestrator {
         signal
       );
     } catch (err) {
-      if (this.isCancelled || signal.aborted) return;
+      if (this.isRunCancelled(runId, signal)) return;
       const message = err instanceof Error ? err.message : 'Unknown execution failure';
       this.observer.onNodeUpdated(node.id, {
         status: 'failed',
