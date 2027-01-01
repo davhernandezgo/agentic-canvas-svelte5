@@ -15,10 +15,23 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  verify-and-build:
-    name: Svelte Check, Vitest & Vite Build
+  scaffold-verify:
+    name: Repository Hygiene Check
     runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
 
+      - name: Verify LICENSE, .gitignore & PR Template
+        run: |
+          test -f LICENSE
+          test -f .gitignore
+          test -f .github/PULL_REQUEST_TEMPLATE.md
+
+  typecheck-and-diagnostics:
+    name: Svelte Check & Strict TypeScript
+    needs: scaffold-verify
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
@@ -35,11 +48,25 @@ jobs:
       - name: Svelte & TypeScript Diagnostics
         run: npm run check && npx tsc --noEmit
 
+  unit-tests:
+    name: Vitest Unit & Orchestration Suite
+    needs: scaffold-verify
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22.x
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install Dependencies
+        run: npm ci
+
       - name: Run Automated Test Suite (JUnit Report)
         run: npx vitest run --reporter=verbose --reporter=junit --outputFile=test-results.xml
-
-      - name: Compile Production Build
-        run: npm run build
 
       - name: Upload Test Report
         if: always()
@@ -47,3 +74,26 @@ jobs:
         with:
           name: vitest-junit-report
           path: test-results.xml
+
+  production-build:
+    name: Vite Production Bundle Verification
+    needs: [scaffold-verify, typecheck-and-diagnostics, unit-tests]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22.x
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install Dependencies
+        run: npm ci
+
+      - name: Compile Production Build & Verify Output
+        run: |
+          npm run build
+          test -s dist/index.html
+          ls -lh dist/assets/

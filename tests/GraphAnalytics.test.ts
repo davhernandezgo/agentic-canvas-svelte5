@@ -67,4 +67,56 @@ describe('GraphAnalytics', () => {
     expect(mermaid).toContain('flowchart LR');
     expect(mermaid).toContain('node-1["Agent node-1: Plan \'DAG\' Step [completed]"]');
   });
+
+  it('validates DAG invariants and detects duplicate IDs and dangling edges', () => {
+    const nodes = [makeNode('n1', 10), makeNode('n2', 20)];
+    const validEdges: ThoughtEdge[] = [
+      { id: 'e12', sourceId: 'n1', targetId: 'n2', relation: 'causes' }
+    ];
+    expect(GraphAnalytics.validateGraph(nodes, validEdges)).toEqual({
+      valid: true,
+      errors: []
+    });
+
+    const invalidResult = GraphAnalytics.validateGraph(
+      [makeNode('n1', 10), makeNode('n1', 15)],
+      [
+        { id: 'e1', sourceId: 'n1', targetId: 'missing', relation: 'causes' },
+        { id: 'e1', sourceId: 'n1', targetId: 'n1', relation: 'refines' }
+      ]
+    );
+    expect(invalidResult.valid).toBe(false);
+    expect(invalidResult.errors.length).toBeGreaterThanOrEqual(3);
+  });
+
+  it('summarizes parallel layer width, bottleneck node, and empty graphs', () => {
+    const emptySummary = GraphAnalytics.summarizeGraph([], []);
+    expect(emptySummary.totalNodes).toBe(0);
+    expect(emptySummary.bottleneckNodeId).toBeNull();
+    expect(emptySummary.maxParallelWidth).toBe(0);
+
+    const nodes: ThoughtNode[] = [
+      makeNode('n1', 20, 0.9),
+      makeNode('n2', 45, 0.85),
+      makeNode('n3', 120, 0.95),
+      makeNode('n4', 30, 0.9)
+    ];
+    nodes[3].status = 'failed';
+    const edges: ThoughtEdge[] = [
+      { id: 'e12', sourceId: 'n1', targetId: 'n2', relation: 'causes' },
+      { id: 'e13', sourceId: 'n1', targetId: 'n3', relation: 'causes' },
+      { id: 'e24', sourceId: 'n2', targetId: 'n4', relation: 'depends_on' },
+      { id: 'e34', sourceId: 'n3', targetId: 'n4', relation: 'evaluates' }
+    ];
+
+    const summary = GraphAnalytics.summarizeGraph(nodes, edges);
+    expect(summary.totalNodes).toBe(4);
+    expect(summary.totalEdges).toBe(4);
+    expect(summary.maxParallelWidth).toBe(2);
+    expect(summary.bottleneckNodeId).toBe('n3');
+    expect(summary.criticalPathMs).toBe(170);
+    expect(summary.totalExecutionTimeMs).toBe(215);
+    expect(summary.statusCounts.completed).toBe(3);
+    expect(summary.statusCounts.failed).toBe(1);
+  });
 });

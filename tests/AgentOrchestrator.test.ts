@@ -153,4 +153,66 @@ describe('AgentOrchestrator', () => {
     orchestrator.stop();
     expect(receivedSignal?.aborted).toBe(true);
   });
+
+  it('rejects empty or whitespace-only goals before creating nodes', async () => {
+    const engine = new SimulatedLocalSLMEngine(0);
+    const nodes: ThoughtNode[] = [];
+    const orchestrator = new AgentOrchestrator(engine, {
+      onNodeAdded: (node) => nodes.push(node),
+      onNodeUpdated: () => {},
+      onEdgeAdded: () => {},
+      onExecutionCompleted: () => {}
+    });
+
+    await expect(orchestrator.runGoal('   ')).rejects.toThrow(/cannot be empty/i);
+    expect(nodes).toHaveLength(0);
+  });
+
+  it('aborts an active run when a newer runGoal starts concurrently', async () => {
+    const signals: AbortSignal[] = [];
+    const addedNodeLabels: string[] = [];
+    let completedCount = 0;
+
+    const slowEngine = {
+      isReady: () => true,
+      getEngineName: () => 'SlowConcurrentSLM',
+      generateStream: async (
+        nodeId: string,
+        _role: unknown,
+        prompt: string,
+        _ctx: Record<string, unknown>,
+        onChunk: (chunk: any) => void,
+        signal?: AbortSignal
+      ) => {
+        if (signal) signals.push(signal);
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        if (signal?.aborted) {
+          return { thought: '', output: '', confidence: 0 };
+        }
+        onChunk({ type: 'thought', nodeId, content: `Thinking on ${prompt}` });
+        onChunk({ type: 'token', nodeId, content: `Result for ${prompt}` });
+        onChunk({ type: 'complete', nodeId, content: `Result for ${prompt}`, confidence: 0.96 });
+        return { thought: 'ok', output: 'ok', confidence: 0.96 };
+      }
+    };
+
+    const orchestrator = new AgentOrchestrator(slowEngine as any, {
+      onNodeAdded: (node) => addedNodeLabels.push(node.label),
+      onNodeUpdated: () => {},
+      onEdgeAdded: () => {},
+      onExecutionCompleted: () => {
+        completedCount++;
+      }
+    });
+
+    const firstRun = orchestrator.runGoal('First superseded goal');
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const secondRun = orchestrator.runGoal('Second active goal');
+
+    await Promise.all([firstRun, secondRun]);
+
+    expect(signals[0]?.aborted).toBe(true);
+    expect(completedCount).toBe(1);
+    expect(addedNodeLabels.length).toBeGreaterThanOrEqual(5);
+  });
 });
